@@ -1,0 +1,32 @@
+{
+  "name": "steno-bot",
+  "version": "0.2.0",
+  "private": true,
+  "description": "Telegram bot: local whisper.cpp transcription plus Claude summaries",
+  "type": "module",
+  "engines": {
+    "node": ">=24.11"
+  },
+  "scripts": {
+    "start": "node --disable-warning=ExperimentalWarning src/main.ts",
+    "typecheck": "tsc -p tsconfig.json",
+    "test": "node --disable-warning=ExperimentalWarning --test --test-concurrency=4 \"test/**/*.test.ts\"",
+    "check": "npm run typecheck && npm test",
+    "build-whisper": "bash scripts/build-whisper.sh",
+    "download-model": "node --disable-warning=ExperimentalWarning src/tools/downloadModel.ts",
+    "checkclaude": "node --disable-warning=ExperimentalWarning src/tools/checkClaude.ts",
+    "checkmail": "node --disable-warning=ExperimentalWarning src/tools/checkMail.ts",
+    "checkwhisper": "node --disable-warning=ExperimentalWarning src/tools/checkWhisper.ts",
+    "checkconfig": "node --disable-warning=ExperimentalWarning src/tools/checkConfig.ts"
+  },
+  "dependencies": {
+    "dotenv": "^18.0.10",
+    "grammy": "^1.48.0",
+    "nodemailer": "^10.6.6"
+  },
+  "devDependencies": {
+    "@types/node": "^24.19.5",
+    "@types/nodemailer": "^8.0.2",
+    "typescript": "^7.0.2"
+  }
+}
