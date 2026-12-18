@@ -3,7 +3,7 @@
 
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import path from "node:path";
-import { buildEmailBody, buildReply, formatDuration } from "./formatting.ts";
+import { buildEmailBody, buildReply, formatDuration, type Attachment, type Reply } from "./formatting.ts";
 import { logger } from "./log.ts";
 import type { Transcript } from "./transcribe.ts";
 
@@ -34,9 +34,11 @@ export interface JobRunnerDeps {
   transcribe: (input: string, workDir: string) => Promise<Transcript>;
   summarize: (text: string, languageName: string) => Promise<string>;
   getEmail: (chatId: number) => string | undefined;
-  sendEmail?: ((to: string, subject: string, body: string) => Promise<void>) | undefined;
+  sendEmail?: ((to: string, subject: string, body: string, attachment: Attachment) => Promise<void>) | undefined;
   tempRoot: string;
   subject?: () => string;
+  /** Clock, for the transcript file name (tests replace it). */
+  now?: () => Date;
 }
 
 function errorText(err: unknown): string {
@@ -149,8 +151,9 @@ export class JobRunner {
       summaryError = errorText(err);
       log.warn("Summarising failed:", summaryError);
     }
-    await this.sendResults(job, transcript, summary, summaryError);
-    await this.maybeEmail(job, transcript, summary);
+    const reply = buildReply(summary, transcript.text, transcript.languageName, (this.d.now ?? (() => new Date()))(), summaryError);
+    await this.sendResults(job, transcript, reply);
+    await this.maybeEmail(job, transcript, summary, summaryError, reply.attachment);
   }
 
   private async downloadAndTranscribe(job: Job, work: string): Promise<Transcript | undefined> {
@@ -177,26 +180,33 @@ export class JobRunner {
     }
   }
 
-  private async sendResults(job: Job, t: Transcript, summary: string | undefined, summaryError: string | undefined): Promise<void> {
-    const reply = buildReply(summary, t.text, t.languageName, summaryError);
+  private async sendResults(job: Job, t: Transcript, reply: Reply): Promise<void> {
+    let ok = true;
     try {
       for (const text of reply.messages) await this.d.io.sendText(job.chatId, text, job.messageId);
-      if (reply.attachment) {
-        await this.d.io.sendDocument(job.chatId, reply.attachment.filename, reply.attachment.data, "Full transcript", job.messageId);
-      }
-      await this.status(job, `Done (${t.languageName}, ${formatDuration(t.durationSec)}).`);
     } catch (err) {
-      log.error("Sending the results to Telegram failed:", errorText(err));
-      await this.status(job, "Sending the results failed.");
+      ok = false;
+      log.error("Sending the summary to Telegram failed:", errorText(err));
     }
+    // The transcript file goes out even if the summary message failed.
+    try {
+      const caption = `Full transcript (${t.languageName}, ${formatDuration(t.durationSec)})`;
+      await this.d.io.sendDocument(job.chatId, reply.attachment.filename, reply.attachment.data, caption, job.messageId);
+    } catch (err) {
+      ok = false;
+      log.error("Sending the transcript file to Telegram failed:", errorText(err));
+    }
+    await this.status(job, ok ? `Done (${t.languageName}, ${formatDuration(t.durationSec)}).` : "Sending the results failed.");
   }
 
-  private async maybeEmail(job: Job, t: Transcript, summary: string | undefined): Promise<void> {
+  private async maybeEmail(
+    job: Job, t: Transcript, summary: string | undefined, summaryError: string | undefined, attachment: Attachment,
+  ): Promise<void> {
     const address = this.d.getEmail(job.chatId);
     if (!address || !this.d.sendEmail) return;
-    const body = buildEmailBody(summary, t.text, t.languageName, t.durationSec);
+    const body = buildEmailBody(summary, t.languageName, t.durationSec, attachment.filename, summaryError);
     try {
-      await this.d.sendEmail(address, (this.d.subject ?? (() => "Transcript"))(), body);
+      await this.d.sendEmail(address, (this.d.subject ?? (() => "Transcript"))(), body, attachment);
     } catch (err) {
       log.warn("Email failed:", err instanceof Error ? err.name : "error");
       await this.safeSend(job.chatId, `Email to ${address} failed: ${errorText(err)}`);

@@ -60,3 +60,39 @@ test("default subject is a single line", () => {
   const s = defaultSubject();
   assert.ok(s.startsWith("Transcript ") && !s.includes("\n"));
 });
+
+const POLISH = "Zażółć gęślą jaźń. Łódź, Śląsk, Źródło, Żółw.\n";
+const ATT = { filename: "transcript-2026-12-12-0905.txt", data: Buffer.from(POLISH, "utf8") };
+
+test("buildEmail adds the transcript as a UTF-8 text attachment", () => {
+  const m = buildEmail("bot@example.org", "a@example.com", "s", "summary", ATT);
+  assert.equal(m.attachments?.length, 1);
+  assert.equal(m.attachments?.[0]?.filename, ATT.filename);
+  assert.equal(m.attachments?.[0]?.contentType, "text/plain; charset=utf-8");
+  assert.equal(m.attachments?.[0]?.content.toString("utf8"), POLISH);
+});
+
+for (const filename of ["../x.txt", "a b.txt", "x.txt\r\nBcc: e@evil.com", ""]) {
+  test(`buildEmail rejects attachment name ${JSON.stringify(filename)}`, () => {
+    assert.throws(() => buildEmail("bot@example.org", "a@example.com", "s", "b", { filename, data: Buffer.from("x") }), EmailError);
+  });
+}
+
+test("real nodemailer MIME (composed in memory, not sent): Polish text survives in the attachment", async () => {
+  const nodemailer = (await import("nodemailer")).default;
+  let raw = "";
+  const factory = () => {
+    const t = nodemailer.createTransport({ streamTransport: true, buffer: true, newline: "unix" });
+    return { sendMail: async (m: Mail) => { raw = ((await t.sendMail(m)) as { message: Buffer }).message.toString("ascii"); } };
+  };
+  await sendEmail(settings(), buildEmail("bot@example.org", "a@example.com", "Transcript", "Samenvatting: één", ATT), factory);
+  assert.match(raw, /^Subject: Transcript$/m);
+  assert.ok(!/[^\x00-\x7f]/.test(raw), "MIME output is 7-bit safe");
+  const part = raw.split(/\n--/).find((p) => p.includes(`filename=${ATT.filename}`));
+  assert.ok(part, "attachment part present");
+  assert.match(part!, /Content-Type: text\/plain; charset=utf-8/i);
+  assert.match(part!, /Content-Disposition: attachment/i);
+  assert.match(part!, /Content-Transfer-Encoding: base64/i);
+  const b64 = part!.split(/\n\n/).slice(1).join("").replace(/\s+/g, "");
+  assert.equal(Buffer.from(b64, "base64").toString("utf8"), POLISH);
+});

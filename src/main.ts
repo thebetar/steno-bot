@@ -1,4 +1,4 @@
-// Entry point: node src/main.ts (systemd runs this).
+// Entry point: node src/main.ts (the Docker entrypoint runs this).
 
 import { mkdirSync, rmSync } from "node:fs";
 import { ConfigError, emailEnabled, loadSettings, secretsOf } from "./config.ts";

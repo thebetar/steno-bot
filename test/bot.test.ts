@@ -128,6 +128,7 @@ test("/start and /help", async () => {
   await app.bot.handleUpdate(update(ALLOWED, { text: "/help" }));
   assert.equal(replies().length, 2);
   assert.ok(replies()[0]!.includes("/email"));
+  assert.ok(replies()[0]!.includes(".txt file"));
 });
 
 test("/email flow: show, set, reject invalid, off", async () => {

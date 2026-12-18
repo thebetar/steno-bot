@@ -9,13 +9,23 @@ export class EmailError extends Error {
   override name = "EmailError";
 }
 
+export interface MailAttachment {
+  filename: string;
+  content: Buffer;
+  contentType: string;
+}
+
 export interface Mail {
   from: string;
   to: string;
   subject: string;
   text: string;
   date: Date;
+  attachments?: MailAttachment[];
 }
+
+/** Attachment file names: plain ASCII, no paths or header-breaking characters. */
+const SAFE_FILENAME = /^[A-Za-z0-9._-]{1,100}$/;
 
 export interface MailTransport {
   sendMail(mail: Mail): Promise<unknown>;
@@ -24,13 +34,22 @@ export interface MailTransport {
 
 export type TransportFactory = (options: Record<string, unknown>) => MailTransport;
 
-export function buildEmail(sender: string, recipient: string, subject: string, body: string): Mail {
+export function buildEmail(
+  sender: string, recipient: string, subject: string, body: string,
+  attachment?: { filename: string; data: Buffer },
+): Mail {
   const to = normalizeEmail(recipient);
   const from = normalizeEmail(sender);
   if (!to) throw new EmailError("invalid recipient address");
   if (!from) throw new EmailError("invalid sender address (check SMTP_FROM / SMTP_USER)");
   if (/[\r\n]/.test(subject)) throw new EmailError("invalid subject");
-  return { from, to, subject, text: body, date: new Date() };
+  const mail: Mail = { from, to, subject, text: body, date: new Date() };
+  if (attachment) {
+    if (!SAFE_FILENAME.test(attachment.filename)) throw new EmailError("invalid attachment name");
+    // UTF-8 text, so Polish and Dutch characters survive in any mail client.
+    mail.attachments = [{ filename: attachment.filename, content: attachment.data, contentType: "text/plain; charset=utf-8" }];
+  }
+  return mail;
 }
 
 export function defaultSubject(now = new Date()): string {
@@ -68,6 +87,9 @@ export async function sendEmail(s: Settings, mail: Mail, factory: TransportFacto
   }
 }
 
-export async function sendTextEmail(s: Settings, recipient: string, subject: string, body: string, factory?: TransportFactory): Promise<void> {
-  await sendEmail(s, buildEmail(emailSender(s) ?? "", recipient, subject, body), factory);
+export async function sendTextEmail(
+  s: Settings, recipient: string, subject: string, body: string,
+  attachment?: { filename: string; data: Buffer }, factory?: TransportFactory,
+): Promise<void> {
+  await sendEmail(s, buildEmail(emailSender(s) ?? "", recipient, subject, body, attachment), factory);
 }

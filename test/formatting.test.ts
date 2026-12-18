@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { buildEmailBody, buildReply, formatDuration, splitText, TRANSCRIPT_FILENAME } from "../src/formatting.ts";
+import { buildEmailBody, buildReply, formatDuration, splitText, transcriptFilename } from "../src/formatting.ts";
+
+const WHEN = new Date(2026, 11, 12, 9, 5); // 12 Dec 2026, 09:05 local time
 
 test("short text is unchanged", () => {
   assert.deepEqual(splitText("hello", 100), ["hello"]);
@@ -26,32 +28,43 @@ test("long text respects the limit and loses nothing", () => {
   assert.equal(chunks.join(" "), words);
 });
 
-test("short transcript goes inline", () => {
-  const r = buildReply("Kort.", "Hallo wereld.", "Dutch");
-  assert.deepEqual(r.messages, ["Summary (Dutch):\n\nKort.", "Transcript:\n\nHallo wereld."]);
-  assert.equal(r.attachment, undefined);
+test("file name is transcript-YYYY-MM-DD-HHMM.txt", () => {
+  assert.equal(transcriptFilename(WHEN), "transcript-2026-12-12-0905.txt");
 });
 
-test("long transcript is attached as transcript.txt", () => {
-  const transcript = "Ä".repeat(5000);
-  const r = buildReply("Sum.", transcript, "English", undefined, 4000);
-  assert.equal(r.messages.length, 1);
-  assert.equal(r.attachment?.filename, TRANSCRIPT_FILENAME);
-  assert.equal(r.attachment?.data.toString("utf8").trim(), transcript);
+test("summary is a message; even a short transcript is always an attachment", () => {
+  const r = buildReply("Kort.", "Hallo wereld.", "Dutch", WHEN);
+  assert.deepEqual(r.messages, ["Summary (Dutch):\n\nKort."]);
+  assert.equal(r.attachment.filename, "transcript-2026-12-12-0905.txt");
+  assert.equal(r.attachment.data.toString("utf8"), "Hallo wereld.\n");
 });
 
-test("long summary is split; missing summary still sends the transcript", () => {
-  const r = buildReply("word ".repeat(2000), "t", "English", undefined, 4000);
+test("transcript file is UTF-8 and keeps Polish characters", () => {
+  const text = "Zażółć gęślą jaźń. Ąę Łł Śś Źź Żż.";
+  const r = buildReply("Sum.", text, "Polish", WHEN);
+  assert.equal(r.attachment.data.toString("utf8").trim(), text);
+  assert.ok(r.attachment.data.length > text.length); // multi-byte characters really encoded
+});
+
+test("long summary is split within the limit", () => {
+  const r = buildReply("word ".repeat(2000), "t", "English", WHEN, undefined, 4000);
   assert.ok(r.messages.length >= 3 && r.messages.every((m) => m.length <= 4000));
-  const r2 = buildReply(undefined, "Hallo", "Dutch", "claude timed out after 600 s");
-  assert.ok(r2.messages[0]!.includes("timed out"));
-  assert.equal(r2.messages[1], "Transcript:\n\nHallo");
 });
 
-test("email body has summary and transcript", () => {
-  const body = buildEmailBody("De samenvatting", "Het transcript", "Dutch", 125);
-  assert.ok(body.includes("De samenvatting") && body.includes("Het transcript") && body.includes("2 min 5 s"));
-  assert.ok(buildEmailBody(undefined, "t", "Dutch", 1).includes("unavailable"));
+test("failed summary: the message says so and the transcript is still attached", () => {
+  const r = buildReply(undefined, "Hallo", "Dutch", WHEN, "claude timed out after 600 s");
+  assert.equal(r.messages.length, 1);
+  assert.match(r.messages[0]!, /Summary unavailable: claude timed out after 600 s/);
+  assert.match(r.messages[0]!, /attached/);
+  assert.equal(r.attachment.data.toString("utf8"), "Hallo\n");
+});
+
+test("email body has the summary, names the attachment, never contains the transcript", () => {
+  const body = buildEmailBody("De samenvatting", "Dutch", 125, "transcript-2026-12-12-0905.txt");
+  assert.ok(body.includes("De samenvatting") && body.includes("2 min 5 s"));
+  assert.ok(body.includes("attached as transcript-2026-12-12-0905.txt"));
+  const failed = buildEmailBody(undefined, "Dutch", 1, "t.txt", "claude timed out after 600 s");
+  assert.match(failed, /Summary unavailable: claude timed out/);
 });
 
 test("formatDuration", () => {

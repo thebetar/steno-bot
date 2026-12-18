@@ -1,0 +1,40 @@
+# steno-bot with Docker Compose.  Start: docker compose up -d --build
+#
+# Secrets: .env is NOT passed with env_file (Compose would interpolate "$" in values).
+# It is mounted read-only and the app parses it itself, literally.
+name: steno-bot
+
+services:
+  steno-bot:
+    build:
+      context: .
+      args:
+        # Must match the owner of ./data and ./.env on the host (see README).
+        APP_UID: ${APP_UID:-1000}
+        APP_GID: ${APP_GID:-1000}
+        # ON = optimise for the CPU that builds the image (build it where it runs).
+        GGML_NATIVE: ${GGML_NATIVE:-ON}
+    image: steno-bot:local
+    restart: always
+    init: true # reaps child processes (ffmpeg, whisper, claude)
+    volumes:
+      - ./.env:/app/.env:ro
+      - ./data:/app/data # chats.json, models/, temporary files
+      - claude-home:/home/steno # Claude Code login state (only needed for interactive login)
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    stop_grace_period: 30s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    # No ports: the bot only makes outgoing connections (long polling).
+
+volumes:
+  claude-home:

@@ -123,7 +123,7 @@ function isExecutable(file: string): boolean {
   }
 }
 
-/** Find a program on PATH plus extra directories (systemd's PATH is minimal). */
+/** Find a program on PATH plus extra directories (service environments often have a minimal PATH). */
 export function findProgram(name: string, environ: Record<string, string | undefined>, extraDirs: string[] = []): string | undefined {
   const dirs = [...(environ.PATH ?? "").split(path.delimiter), ...extraDirs].filter(Boolean);
   for (const dir of dirs) {

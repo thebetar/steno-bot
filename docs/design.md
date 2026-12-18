@@ -5,9 +5,25 @@ A Telegram bot on a Raspberry Pi (8 GB). Send it audio (English, Dutch or Polish
 a summary and the full transcript, optionally also by email. Speed does not matter.
 
 ## Decisions
-- Node.js + TypeScript (strict), long polling with grammY, run by systemd (restarts on
-  reboot). Node runs the TypeScript directly (type stripping); minimum Node 24.11, the
-  installer puts Node 26 LTS on the Pi if needed.
+- Node.js + TypeScript (strict), long polling with grammY. Node runs the TypeScript
+  directly (type stripping); minimum Node 24.11, the image uses Node 26.
+- Runs in Docker (Compose, `restart: always`) on the Pi and on a Linux laptop; no systemd
+  units. Multi-stage image (linux/amd64 and linux/arm64, base `node:26-trixie-slim`):
+  whisper.cpp built at the pinned commit; runtime with Node, ffmpeg and Claude Code CLI
+  pinned to 2.1.346 (the version whose flags were verified), auto-update off.
+- whisper.cpp is compiled for the CPU of the building machine (`GGML_NATIVE=ON`); the
+  image is meant to be built where it runs. `GGML_NATIVE=OFF` gives a portable, slower build.
+- Container: non-root (uid/gid 1000 by default, build args), read-only root filesystem,
+  tmpfs /tmp, `cap_drop: ALL`, `no-new-privileges`, init process, rotated json logs,
+  no published ports.
+- `.env` is bind-mounted read-only and parsed by the app (not `env_file`, which Compose
+  would interpolate); it is never in the image (allowlist `.dockerignore`). Secrets are
+  therefore not in the container environment at all.
+- `./data` is bind-mounted (chats.json, models, temp files); the model is downloaded on
+  first start if missing. Claude Code's HOME is a named volume (`claude-home`).
+- Claude auth: recommended `CLAUDE_CODE_OAUTH_TOKEN` (from `claude setup-token`) in
+  `.env`; alternatively an interactive login kept in the `claude-home` volume. Host
+  credentials are never mounted.
 - Local transcription: whisper.cpp, pinned release v1.9.6, built on the Pi, run as a
   subprocess (`whisper-cli`). Model `ggml-large-v3-turbo-q5_0` (~550 MB), configurable,
   checksum-verified on download.
@@ -23,6 +39,9 @@ a summary and the full transcript, optionally also by email. Speed does not matt
 - All subprocesses: argument arrays (no shell), own process group, killed as a group on
   timeout.
 - One job at a time (queue), with status messages.
+- Delivery: the summary as a Telegram message, the transcript always as a UTF-8 `.txt`
+  file (`transcript-YYYY-MM-DD-HHMM.txt`), never inline. Email: summary in the body,
+  the same file as an attachment. A failed summary is reported; the file still goes out.
 - `/email addr` saves an address per chat, `/email off` removes it, `/email` shows it.
 - Only Telegram user IDs in `ALLOWED_USER_IDS` can use the bot.
 - Email from the configured mailbox via `smtp.strato.de:465` (SSL), using nodemailer.

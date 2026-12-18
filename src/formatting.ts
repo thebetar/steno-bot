@@ -2,11 +2,29 @@
 
 /** Telegram allows 4096 characters (UTF-16 units) per message; keep a margin. */
 export const MESSAGE_LIMIT = 4000;
-export const TRANSCRIPT_FILENAME = "transcript.txt";
+
+export interface Attachment {
+  filename: string;
+  data: Buffer;
+}
 
 export interface Reply {
+  /** The summary (or a note that summarising failed), split to fit Telegram. */
   messages: string[];
-  attachment?: { filename: string; data: Buffer };
+  /** The full transcript, always sent as a .txt file. */
+  attachment: Attachment;
+}
+
+const pad = (n: number) => String(n).padStart(2, "0");
+
+/** transcript-YYYY-MM-DD-HHMM.txt (local time). */
+export function transcriptFilename(when: Date): string {
+  return `transcript-${when.getFullYear()}-${pad(when.getMonth() + 1)}-${pad(when.getDate())}-${pad(when.getHours())}${pad(when.getMinutes())}.txt`;
+}
+
+/** The transcript as a UTF-8 text file. */
+export function transcriptAttachment(transcript: string, when: Date): Attachment {
+  return { filename: transcriptFilename(when), data: Buffer.from(transcript.trim() + "\n", "utf8") };
 }
 
 /** Split text into chunks of at most `limit` characters at natural breaks. */
@@ -40,33 +58,39 @@ export function formatDuration(totalSeconds: number): string {
   return `${Math.floor(minutes / 60)} h ${minutes % 60} min`;
 }
 
+export function summaryUnavailableNote(summaryError?: string): string {
+  return (summaryError ? `Summary unavailable: ${summaryError}` : "Summary unavailable: summarising failed.").slice(0, 500);
+}
+
 export function buildReply(
   summary: string | undefined,
   transcript: string,
   languageName: string,
+  when: Date,
   summaryError?: string,
   limit = MESSAGE_LIMIT,
 ): Reply {
-  const reply: Reply = { messages: [] };
-  if (summary) {
-    reply.messages.push(...splitText(`Summary (${languageName}):\n\n${summary}`, limit));
-  } else {
-    const note = summaryError ? `Summary unavailable: ${summaryError}` : "Summary unavailable: summarising failed.";
-    reply.messages.push(`${note.slice(0, 500)}\nThe full transcript follows.`);
-  }
-  const inline = `Transcript:\n\n${transcript}`;
-  if (inline.length <= limit) reply.messages.push(inline);
-  else reply.attachment = { filename: TRANSCRIPT_FILENAME, data: Buffer.from(transcript + "\n", "utf8") };
-  return reply;
+  const messages = summary
+    ? splitText(`Summary (${languageName}):\n\n${summary}`, limit)
+    : [`${summaryUnavailableNote(summaryError)}\nThe full transcript is attached.`];
+  return { messages, attachment: transcriptAttachment(transcript, when) };
 }
 
+/** Email body: the summary only; the transcript goes along as a .txt attachment. */
 export function buildEmailBody(
-  summary: string | undefined, transcript: string, languageName: string, durationSec: number,
+  summary: string | undefined,
+  languageName: string,
+  durationSec: number,
+  attachmentName: string,
+  summaryError?: string,
 ): string {
   return [
     `Recording: ${formatDuration(durationSec)}, language: ${languageName}`,
     "",
-    "SUMMARY", "=======", "", summary ?? "(Summary unavailable: summarising failed.)", "",
-    "TRANSCRIPT", "==========", "", transcript, "",
+    "SUMMARY", "=======", "",
+    summary ?? summaryUnavailableNote(summaryError),
+    "",
+    `The full transcript is attached as ${attachmentName}.`,
+    "",
   ].join("\n");
 }

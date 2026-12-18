@@ -21,7 +21,7 @@ const log = logger("bot");
 export const TELEGRAM_DOWNLOAD_LIMIT = 20 * 1024 * 1024;
 
 export const HELP_TEXT = `Send me a voice message, audio file or video note in English, Dutch or Polish.
-I transcribe it on my own computer, write a short summary, and send you both.
+I transcribe it on my own computer and send you a short summary, with the full transcript as a .txt file.
 
 Commands:
 /email you@example.com - also email results to this address
@@ -198,7 +198,9 @@ export function createApp(settings: Settings, deps: AppDeps = {}): App {
     transcribe: (input, work) => transcriber.transcribe(input, work),
     summarize: (text, lang) => summarizer.summarize(text, lang),
     getEmail: (chatId) => store.getEmail(chatId),
-    sendEmail: emailEnabled(settings) ? (to, subject, body) => sendTextEmail(settings, to, subject, body) : undefined,
+    sendEmail: emailEnabled(settings)
+      ? (to, subject, body, attachment) => sendTextEmail(settings, to, subject, body, attachment)
+      : undefined,
     tempRoot: path.join(settings.dataDir, "tmp"),
     subject: () => defaultSubject(),
   });

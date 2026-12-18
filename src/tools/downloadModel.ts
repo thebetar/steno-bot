@@ -1,5 +1,6 @@
 // Download the configured whisper.cpp model and verify its SHA-256.
-// Usage: npm run download-model   (or: node src/tools/downloadModel.ts [model-name])
+// Usage: npm run download-model   (or: node src/tools/downloadModel.ts [--if-missing] [model-name])
+// --if-missing: do nothing when the file already exists (no checksum pass; used at container start).
 
 import { createHash } from "node:crypto";
 import { createWriteStream, existsSync, mkdirSync, renameSync, rmSync, createReadStream, statSync } from "node:fs";
@@ -15,8 +16,15 @@ async function sha256File(file: string): Promise<string> {
   return hash.digest("hex");
 }
 
-export async function downloadModel(name: string, dest: string, log: (s: string) => void = console.log): Promise<void> {
+export async function downloadModel(
+  name: string, dest: string, log: (s: string) => void = console.log,
+  opts: { ifMissing?: boolean; fetchFn?: typeof fetch } = {},
+): Promise<void> {
   const known = KNOWN_MODELS[name];
+  if (existsSync(dest) && opts.ifMissing) {
+    log(`Model present: ${dest}`);
+    return;
+  }
   if (existsSync(dest)) {
     if (!known) {
       log(`Model already present: ${dest}`);
@@ -35,7 +43,7 @@ export async function downloadModel(name: string, dest: string, log: (s: string)
   const part = `${dest}.part`;
   const url = modelUrl(name);
   log(`Downloading ${url}`);
-  const res = await fetch(url, { redirect: "follow" });
+  const res = await (opts.fetchFn ?? fetch)(url, { redirect: "follow" });
   if (!res.ok || !res.body) throw new Error(`download failed: HTTP ${res.status}`);
   const total = Number(res.headers.get("content-length") ?? known?.size ?? 0);
   const hash = createHash("sha256");
@@ -70,12 +78,15 @@ export async function downloadModel(name: string, dest: string, log: (s: string)
 }
 
 async function main(): Promise<number> {
+  const args = process.argv.slice(2);
+  const ifMissing = args.includes("--if-missing");
+  const explicit = args.find((a) => !a.startsWith("--"));
   let name: string;
   let dest: string;
   try {
     const s = loadSettings();
-    name = process.argv[2] ?? s.whisperModel;
-    dest = process.argv[2] ? path.join(path.dirname(s.whisperModelPath), modelFileName(name)) : s.whisperModelPath;
+    name = explicit ?? s.whisperModel;
+    dest = explicit ? path.join(path.dirname(s.whisperModelPath), modelFileName(name)) : s.whisperModelPath;
   } catch (err) {
     if (err instanceof ConfigError) {
       console.error(`Configuration problem: ${err.message}`);
@@ -88,7 +99,7 @@ async function main(): Promise<number> {
     return 2;
   }
   try {
-    await downloadModel(name, dest);
+    await downloadModel(name, dest, console.log, { ifMissing });
   } catch (err) {
     console.error(`Failed: ${(err as Error).message}`);
     return 1;
