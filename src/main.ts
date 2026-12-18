@@ -27,11 +27,9 @@ async function main(): Promise<void> {
   mkdirSync(app.runner.tempRoot, { recursive: true, mode: 0o700 });
   for (const problem of app.transcriber.problems()) log.warn(problem);
 
-  const worker = app.runner.runForever();
-
   const shutdown = (signal: string) => {
     log.info(`Received ${signal}, stopping`);
-    app.runner.stop();
+    void app.runner.stop();
     void app.bot.stop();
   };
   process.once("SIGTERM", () => shutdown("SIGTERM"));
@@ -45,11 +43,11 @@ async function main(): Promise<void> {
   await app.bot.start({
     drop_pending_updates: false,
     onStart: () => log.info(
-      `Bot started: model=${settings.whisperModel}, claude=${settings.claudeBin}, ` +
+      `Bot started: model=${settings.whisperModel}, claude model=${settings.claudeModel}, ` +
       `email ${emailEnabled(settings) ? "on" : "off"}, ${settings.allowedUserIds.size} allowed user(s)`,
     ),
   });
-  await worker;
+  await app.runner.stop();
 }
 
 process.on("unhandledRejection", (reason) => {

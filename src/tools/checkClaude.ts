@@ -21,7 +21,7 @@ async function main(): Promise<number> {
     throw err;
   }
   setSecrets(secretsOf(settings));
-  console.log(`Running ${settings.claudeBin} with model ${settings.claudeModel} ...`);
+  console.log(`Running ${settings.claudeBin ?? "the bundled Claude Code"} with model ${settings.claudeModel} ...`);
   const summarizer = new Summarizer({
     claudeBin: settings.claudeBin,
     model: settings.claudeModel,

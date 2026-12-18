@@ -4,16 +4,9 @@ import { test } from "node:test";
 import type { Runner } from "../src/audio.ts";
 import type { RunOptions, RunResult } from "../src/proc.ts";
 import {
-  joinSegments, parseLangDetect, parseWhisperJson, pickLanguage, Transcriber, whisperArgs,
+  joinSegments, parseWhisperJson, Transcriber, whisperArgs,
 } from "../src/transcribe.ts";
 import { makeWav, tmpDir, tone } from "./helpers.ts";
-
-test("pickLanguage restricts to en/nl/pl", () => {
-  assert.equal(pickLanguage({ de: 0.7, nl: 0.2, en: 0.05, pl: 0.01 }), "nl");
-  assert.equal(pickLanguage({ pl: 0.4, en: 0.5 }), "en");
-  assert.equal(pickLanguage({ fr: 0.9 }), "en");
-  assert.equal(pickLanguage({}), "en");
-});
 
 test("joinSegments starts paragraphs after long pauses", () => {
   const segs = [
@@ -28,15 +21,8 @@ test("joinSegments starts paragraphs after long pauses", () => {
 
 test("parses whisper-cli JSON, tolerating raw control characters", () => {
   const raw = '{"result":{"language":"pl"},"transcription":[{"offsets":{"from":0,"to":1500},"text":" Dzień\tdobry."}]}';
-  assert.deepEqual(parseWhisperJson(raw), [{ startMs: 0, endMs: 1500, text: " Dzień dobry." }]);
+  assert.deepEqual(parseWhisperJson(raw), { language: "pl", segments: [{ startMs: 0, endMs: 1500, text: " Dzień dobry." }] });
   assert.throws(() => parseWhisperJson('{"x":1}'));
-});
-
-test("parses steno-langdetect output", () => {
-  const d = parseLangDetect('{"top":"de","top_p":0.6,"probs":{"en":0.05,"nl":0.3,"pl":0.01}}\n');
-  assert.equal(d.top, "de");
-  assert.equal(pickLanguage(d.probs), "nl");
-  assert.throws(() => parseLangDetect('{"probs":{}}'));
 });
 
 test("whisper-cli arguments", () => {
@@ -50,16 +36,19 @@ test("whisper-cli arguments", () => {
 
 interface Call { cmd: string; args: readonly string[]; opts: RunOptions }
 
-/** Fake ffmpeg/langdetect/whisper-cli: writes the WAV and JSON files a real run would. */
-function fakeRunner(wavSamples: ArrayLike<number>, probs: Record<string, number>, top = "de") {
+/** Fake ffmpeg/whisper-cli: writes the WAV and JSON files a real run would. */
+function fakeRunner(wavSamples: ArrayLike<number>, detected = "nl") {
   const calls: Call[] = [];
   const run = async (cmd: string, args: readonly string[], opts: RunOptions): Promise<RunResult> => {
     calls.push({ cmd, args, opts });
     if (cmd === "ffmpeg") writeFileSync(args.at(-1)!, makeWav(wavSamples));
-    if (cmd === "langdetect") return { code: 0, signal: null, stdout: JSON.stringify({ top, top_p: 0.6, probs }), stderr: "" };
     if (cmd === "whisper-cli") {
       const base = args[args.indexOf("-of") + 1]!;
-      writeFileSync(`${base}.json`, JSON.stringify({ transcription: [{ offsets: { from: 0, to: 900 }, text: " Dzień dobry." }] }));
+      const asked = args[args.indexOf("-l") + 1]!;
+      writeFileSync(`${base}.json`, JSON.stringify({
+        result: { language: asked === "auto" ? detected : asked },
+        transcription: [{ offsets: { from: 0, to: 900 }, text: ` in ${asked}` }],
+      }));
     }
     return { code: 0, signal: null, stdout: "", stderr: "" };
   };
@@ -68,39 +57,44 @@ function fakeRunner(wavSamples: ArrayLike<number>, probs: Record<string, number>
 
 function transcriber(run: Runner) {
   return new Transcriber({
-    ffmpegBin: "ffmpeg", whisperBin: "whisper-cli", langdetectBin: "langdetect",
-    modelPath: "/models/m.bin", threads: 3, timeoutMs: 60_000, run,
+    ffmpegBin: "ffmpeg", whisperBin: "whisper-cli", modelPath: "/models/m.bin", threads: 3, timeoutMs: 60_000, run,
   });
 }
 
-test("transcribe: converts, detects language at first sound, restricts it, runs whisper with it", async () => {
-  const { calls, run } = fakeRunner([...new Float64Array(16000 * 4), ...tone(3)], { en: 0.05, nl: 0.1, pl: 0.3 });
+const langArg = (c: Call) => c.args[c.args.indexOf("-l") + 1];
+
+test("transcribe: an allowed detected language needs only one whisper run", async () => {
+  const { calls, run } = fakeRunner(tone(3), "pl");
   const t = await transcriber(run).transcribe("/in/input.ogg", tmpDir());
-  assert.equal(t.text, "Dzień dobry.");
+  assert.equal(t.text, "in auto");
   assert.equal(t.language, "pl");
   assert.equal(t.languageName, "Polish");
+  assert.equal(t.detectedTop, "pl");
+  assert.equal(t.durationSec, 3);
+  assert.deepEqual(calls.map((c) => c.cmd), ["ffmpeg", "whisper-cli"]);
+  assert.equal(langArg(calls[1]!), "auto");
+  assert.equal(calls[1]!.args[calls[1]!.args.indexOf("-t") + 1], "3");
+  assert.equal(calls[1]!.opts.timeoutMs, 60_000);
+});
+
+test("transcribe: another detected language is transcribed again as English", async () => {
+  const { calls, run } = fakeRunner(tone(3), "de");
+  const t = await transcriber(run).transcribe("/in/input.ogg", tmpDir());
+  assert.equal(t.text, "in en");
+  assert.equal(t.language, "en");
   assert.equal(t.detectedTop, "de");
-  assert.equal(t.durationSec, 7);
-  assert.deepEqual(calls.map((c) => c.cmd), ["ffmpeg", "langdetect", "whisper-cli"]);
-  const ld = calls[1]!.args;
-  const offset = Number(ld[ld.indexOf("-o") + 1]);
-  assert.ok(offset >= 3500 && offset <= 4000, String(offset));
-  assert.equal(ld[ld.indexOf("-l") + 1], "en,nl,pl");
-  const wa = calls[2]!.args;
-  assert.equal(wa[wa.indexOf("-l") + 1], "pl");
-  assert.equal(wa[wa.indexOf("-t") + 1], "3");
-  assert.equal(calls[2]!.opts.timeoutMs, 60_000);
+  assert.deepEqual(calls.slice(1).map(langArg), ["auto", "en"]);
 });
 
 test("transcribe: silent audio skips Whisper entirely", async () => {
-  const { calls, run } = fakeRunner(new Float64Array(16000 * 2), {});
+  const { calls, run } = fakeRunner(new Float64Array(16000 * 2));
   const t = await transcriber(run).transcribe("/in/x.ogg", tmpDir());
   assert.equal(t.text, "");
   assert.deepEqual(calls.map((c) => c.cmd), ["ffmpeg"]);
 });
 
 test("transcribe: whisper failure becomes a TranscriptionError", async () => {
-  const { run: base } = fakeRunner(tone(2), { nl: 0.9 });
+  const { run: base } = fakeRunner(tone(2));
   const run = async (cmd: string, args: readonly string[], opts: RunOptions) =>
     cmd === "whisper-cli" ? { code: 1, signal: null, stdout: "", stderr: "error: failed to load model" } : base(cmd, args, opts);
   await assert.rejects(transcriber(run).transcribe("/in/x.ogg", tmpDir()), /failed to load model/);
@@ -108,6 +102,6 @@ test("transcribe: whisper failure becomes a TranscriptionError", async () => {
 
 test("problems() lists missing binaries and model", () => {
   const p = transcriber(async () => ({ code: 0, signal: null, stdout: "", stderr: "" })).problems();
-  assert.equal(p.length, 3);
+  assert.equal(p.length, 2);
   assert.ok(p.some((x) => x.includes("download-model")));
 });

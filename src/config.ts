@@ -8,32 +8,11 @@ import { availableParallelism, homedir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { parse as parseDotenv } from "dotenv";
+import { z } from "zod";
 import { modelFileName } from "./models.ts";
 
 export const PROJECT_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 export const DEFAULT_ENV_FILE = path.join(PROJECT_DIR, ".env");
-
-export const KNOWN_KEYS = [
-  "TELEGRAM_BOT_TOKEN",
-  "ALLOWED_USER_IDS",
-  "SMTP_HOST",
-  "SMTP_PORT",
-  "SMTP_USER",
-  "SMTP_PASSWORD",
-  "SMTP_FROM",
-  "WHISPER_MODEL",
-  "WHISPER_MODEL_PATH",
-  "WHISPER_BIN",
-  "WHISPER_LANGDETECT_BIN",
-  "WHISPER_THREADS",
-  "WHISPER_TIMEOUT",
-  "FFMPEG_BIN",
-  "CLAUDE_BIN",
-  "CLAUDE_MODEL",
-  "CLAUDE_TIMEOUT",
-  "CLAUDE_CODE_OAUTH_TOKEN",
-  "DATA_DIR",
-] as const;
 
 export class ConfigError extends Error {
   override name = "ConfigError";
@@ -51,11 +30,11 @@ export interface Settings {
   whisperModel: string;
   whisperModelPath: string;
   whisperBin: string;
-  whisperLangdetectBin: string;
   whisperThreads: number;
   whisperTimeoutSec: number;
   ffmpegBin: string;
-  claudeBin: string;
+  /** Override; undefined means the Claude Code bundled with the Agent SDK. */
+  claudeBin: string | undefined;
   claudeModel: string;
   claudeTimeoutSec: number;
   claudeOauthToken: string | undefined;
@@ -87,32 +66,60 @@ export function describeSettings(s: Settings): Record<string, unknown> {
   };
 }
 
+// Every value is a string; a blank one counts as unset.
+const blankToUndefined = (v: unknown) => (typeof v === "string" ? v.trim() || undefined : v);
+const text = z.preprocess(blankToUndefined, z.string().optional());
+const required = (hint = "") => z.preprocess(blankToUndefined, z.string({ error: `is not set${hint}` }));
+const int = (min: number) => z.preprocess(
+  blankToUndefined,
+  z.string().regex(/^\d+$/, "must be a whole number")
+    .transform(Number)
+    .pipe(z.number().min(min, `must be at least ${min}`))
+    .optional(),
+);
+
+const userIds = z.string()
+  .transform((raw) => raw.split(/[\s,;]+/).filter(Boolean))
+  .pipe(z.array(z.string()
+    .regex(/^-?\d+$/, { error: (issue) => `contains a non-numeric entry: ${JSON.stringify(issue.input)}` })
+    .transform(Number)))
+  .transform((ids) => new Set(ids));
+
+const envSchema = z.object({
+  TELEGRAM_BOT_TOKEN: required(),
+  ALLOWED_USER_IDS: required(" (comma-separated Telegram user IDs)")
+    .pipe(userIds.refine((ids) => ids.size > 0, "is empty")),
+  SMTP_HOST: text,
+  SMTP_PORT: int(1),
+  SMTP_USER: text,
+  // Passwords are used exactly as written (no trimming).
+  SMTP_PASSWORD: z.string().optional(),
+  SMTP_FROM: text,
+  WHISPER_MODEL: z.preprocess(
+    blankToUndefined,
+    z.string().regex(/^[A-Za-z0-9._-]+$/, "contains invalid characters").default("large-v3-turbo-q5_0"),
+  ),
+  WHISPER_MODEL_PATH: text,
+  WHISPER_BIN: text,
+  WHISPER_THREADS: int(1),
+  WHISPER_TIMEOUT: int(30),
+  FFMPEG_BIN: text,
+  CLAUDE_BIN: text,
+  CLAUDE_MODEL: text,
+  CLAUDE_TIMEOUT: int(10),
+  CLAUDE_CODE_OAUTH_TOKEN: text,
+  DATA_DIR: text,
+});
+
+function validate<T>(schema: z.ZodType<T>, value: unknown, name?: string): T {
+  const res = schema.safeParse(value);
+  if (res.success) return res.data;
+  const issue = res.error.issues[0]!;
+  throw new ConfigError(`${name ?? String(issue.path[0])} ${issue.message}`);
+}
+
 export function parseUserIds(raw: string): Set<number> {
-  const ids = new Set<number>();
-  for (const part of raw.trim().split(/[\s,;]+/)) {
-    if (!part) continue;
-    if (!/^-?\d+$/.test(part)) {
-      throw new ConfigError(`ALLOWED_USER_IDS contains a non-numeric entry: ${JSON.stringify(part)}`);
-    }
-    ids.add(Number(part));
-  }
-  return ids;
-}
-
-function str(values: Record<string, string>, key: string): string | undefined {
-  const raw = values[key];
-  if (raw === undefined) return undefined;
-  const v = raw.trim();
-  return v.length > 0 ? v : undefined;
-}
-
-function int(values: Record<string, string>, key: string, def: number, min = 0): number {
-  const raw = str(values, key);
-  if (raw === undefined) return def;
-  if (!/^\d+$/.test(raw)) throw new ConfigError(`${key} must be a whole number`);
-  const n = Number(raw);
-  if (n < min) throw new ConfigError(`${key} must be at least ${min}`);
-  return n;
+  return validate(userIds, raw, "ALLOWED_USER_IDS");
 }
 
 function isExecutable(file: string): boolean {
@@ -141,47 +148,36 @@ export function loadSettings(
   if (envFile !== null && existsSync(envFile)) {
     Object.assign(values, parseDotenv(readFileSync(envFile)));
   }
-  for (const key of KNOWN_KEYS) {
+  for (const key of Object.keys(envSchema.shape)) {
     const v = environ[key];
     if (v !== undefined) values[key] = v;
   }
+  const env = validate(envSchema, values);
 
-  const token = str(values, "TELEGRAM_BOT_TOKEN");
-  if (!token) throw new ConfigError("TELEGRAM_BOT_TOKEN is not set");
-  const rawIds = str(values, "ALLOWED_USER_IDS");
-  if (!rawIds) throw new ConfigError("ALLOWED_USER_IDS is not set (comma-separated Telegram user IDs)");
-  const allowed = parseUserIds(rawIds);
-  if (allowed.size === 0) throw new ConfigError("ALLOWED_USER_IDS is empty");
-
-  const dataDir = path.resolve(str(values, "DATA_DIR") ?? path.join(PROJECT_DIR, "data"));
-  const whisperModel = str(values, "WHISPER_MODEL") ?? "large-v3-turbo-q5_0";
-  if (!/^[A-Za-z0-9._-]+$/.test(whisperModel)) throw new ConfigError("WHISPER_MODEL contains invalid characters");
+  const dataDir = path.resolve(env.DATA_DIR ?? path.join(PROJECT_DIR, "data"));
   const home = environ.HOME ?? homedir();
   const extraDirs = [path.join(home, ".local", "bin"), "/usr/local/bin", "/usr/bin"];
-  const nativeBin = path.join(PROJECT_DIR, "native", "build", "bin");
 
   return {
-    telegramBotToken: token,
-    allowedUserIds: allowed,
+    telegramBotToken: env.TELEGRAM_BOT_TOKEN,
+    allowedUserIds: env.ALLOWED_USER_IDS,
     dataDir,
-    smtpHost: str(values, "SMTP_HOST"),
-    smtpPort: int(values, "SMTP_PORT", 465, 1),
-    smtpUser: str(values, "SMTP_USER"),
-    // Passwords are used exactly as written (no trimming).
-    smtpPassword: values.SMTP_PASSWORD ? values.SMTP_PASSWORD : undefined,
-    smtpFrom: str(values, "SMTP_FROM"),
-    whisperModel,
+    smtpHost: env.SMTP_HOST,
+    smtpPort: env.SMTP_PORT ?? 465,
+    smtpUser: env.SMTP_USER,
+    smtpPassword: env.SMTP_PASSWORD || undefined,
+    smtpFrom: env.SMTP_FROM,
+    whisperModel: env.WHISPER_MODEL,
     whisperModelPath: path.resolve(
-      str(values, "WHISPER_MODEL_PATH") ?? path.join(dataDir, "models", modelFileName(whisperModel)),
+      env.WHISPER_MODEL_PATH ?? path.join(dataDir, "models", modelFileName(env.WHISPER_MODEL)),
     ),
-    whisperBin: str(values, "WHISPER_BIN") ?? path.join(nativeBin, "whisper-cli"),
-    whisperLangdetectBin: str(values, "WHISPER_LANGDETECT_BIN") ?? path.join(nativeBin, "steno-langdetect"),
-    whisperThreads: int(values, "WHISPER_THREADS", Math.min(4, availableParallelism()), 1),
-    whisperTimeoutSec: int(values, "WHISPER_TIMEOUT", 3 * 3600, 30),
-    ffmpegBin: str(values, "FFMPEG_BIN") ?? findProgram("ffmpeg", environ, extraDirs) ?? "ffmpeg",
-    claudeBin: str(values, "CLAUDE_BIN") ?? findProgram("claude", environ, extraDirs) ?? "claude",
-    claudeModel: str(values, "CLAUDE_MODEL") ?? "sonnet",
-    claudeTimeoutSec: int(values, "CLAUDE_TIMEOUT", 600, 10),
-    claudeOauthToken: str(values, "CLAUDE_CODE_OAUTH_TOKEN"),
+    whisperBin: env.WHISPER_BIN ?? path.join(PROJECT_DIR, "native", "build", "bin", "whisper-cli"),
+    whisperThreads: env.WHISPER_THREADS ?? Math.min(4, availableParallelism()),
+    whisperTimeoutSec: env.WHISPER_TIMEOUT ?? 3 * 3600,
+    ffmpegBin: env.FFMPEG_BIN ?? findProgram("ffmpeg", environ, extraDirs) ?? "ffmpeg",
+    claudeBin: env.CLAUDE_BIN,
+    claudeModel: env.CLAUDE_MODEL ?? "sonnet",
+    claudeTimeoutSec: env.CLAUDE_TIMEOUT ?? 600,
+    claudeOauthToken: env.CLAUDE_CODE_OAUTH_TOKEN,
   };
 }

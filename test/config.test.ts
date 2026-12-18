@@ -61,12 +61,22 @@ test("missing or invalid values raise ConfigError", () => {
   assert.throws(() => parseUserIds("12, bob"), ConfigError);
 });
 
-test("finds claude in ~/.local/bin when PATH is minimal", () => {
+test("finds ffmpeg in ~/.local/bin when PATH is minimal; claude defaults to the SDK's own", () => {
   const home = tmpDir();
   const bin = path.join(home, ".local", "bin");
   mkdirSync(bin, { recursive: true });
-  writeFileSync(path.join(bin, "claude"), "#!/bin/sh\n");
-  chmodSync(path.join(bin, "claude"), 0o755);
+  writeFileSync(path.join(bin, "ffmpeg"), "#!/bin/sh\n");
+  chmodSync(path.join(bin, "ffmpeg"), 0o755);
   const s = loadSettings(envFile(BASE), { PATH: "/nonexistent", HOME: home });
-  assert.equal(s.claudeBin, path.join(bin, "claude"));
+  assert.equal(s.ffmpegBin, path.join(bin, "ffmpeg"));
+  assert.equal(s.claudeBin, undefined);
+});
+
+test("blank values count as unset; error messages name the setting", () => {
+  const s = loadSettings(envFile(BASE + "SMTP_PORT=\nWHISPER_MODEL='  '\n"), {});
+  assert.equal(s.smtpPort, 465);
+  assert.equal(s.whisperModel, "large-v3-turbo-q5_0");
+  assert.throws(() => loadSettings(envFile(BASE + "CLAUDE_TIMEOUT=5\n"), {}), /^ConfigError: CLAUDE_TIMEOUT must be at least 10$/);
+  assert.throws(() => loadSettings(envFile("ALLOWED_USER_IDS=1\n"), {}), /^ConfigError: TELEGRAM_BOT_TOKEN is not set$/);
+  assert.throws(() => parseUserIds("12, bob"), /ALLOWED_USER_IDS contains a non-numeric entry: "bob"/);
 });

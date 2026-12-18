@@ -1,13 +1,12 @@
-// Summaries via Claude Code in headless mode (`claude -p`), fully isolated.
+// Summaries via the Claude Agent SDK, fully isolated.
 //
-// The transcript is untrusted data. It goes in on stdin, wrapped in tags, and the
-// system prompt tells the model to treat it as data only. Claude runs with no
-// tools, no session persistence, no user/project settings, no hooks, plugins,
-// MCP servers, skills or CLAUDE.md, from an empty working directory.
+// The transcript is untrusted data. It goes in as the user message, wrapped in
+// tags, and the system prompt tells the model to treat it as data only. Claude
+// runs with no tools, no session persistence, no user/project settings, no hooks,
+// plugins, MCP servers, skills or CLAUDE.md, from an empty working directory.
 
 import { mkdirSync, rmSync } from "node:fs";
-import { ProcessTimeout, ProgramNotFound, runProcess } from "./proc.ts";
-import type { Runner } from "./audio.ts";
+import { type Options, query, type SDKResultMessage } from "@anthropic-ai/claude-agent-sdk";
 
 /** Environment variables that must never reach the claude process. */
 const SECRET_ENV_KEYS = ["TELEGRAM_BOT_TOKEN", "SMTP_PASSWORD", "SMTP_USER"];
@@ -49,29 +48,6 @@ export function buildUserMessage(transcript: string, languageName: string): stri
   return `Summarise this transcript of a recording in ${languageName}.\n\n<transcript>\n${neutraliseTags(transcript)}\n</transcript>\n`;
 }
 
-export function buildCommand(claudeBin: string, model: string, languageName: string): [string, string[]] {
-  return [
-    claudeBin,
-    [
-      "-p",
-      "--model", model,
-      "--output-format", "json",
-      // No built-in tools at all.
-      "--tools", "",
-      "--no-session-persistence",
-      // Disables CLAUDE.md, skills, plugins, hooks, MCP servers, custom agents etc.
-      "--safe-mode",
-      // Load no user/project/local settings files.
-      "--setting-sources", "",
-      // Only MCP servers from --mcp-config (none given).
-      "--strict-mcp-config",
-      "--disable-slash-commands",
-      // Replace the default (coding agent) system prompt entirely.
-      "--system-prompt", buildSystemPrompt(languageName),
-    ],
-  ];
-}
-
 export function buildEnv(base: Record<string, string | undefined>, oauthToken?: string): Record<string, string> {
   const env: Record<string, string> = {};
   for (const [k, v] of Object.entries(base)) {
@@ -83,35 +59,54 @@ export function buildEnv(base: Record<string, string | undefined>, oauthToken?: 
   return env;
 }
 
-export function parseOutput(code: number | null, stdout: string, stderr: string): string {
-  let data: unknown;
-  try {
-    data = JSON.parse(stdout);
-  } catch {
-    data = undefined;
-  }
-  if (typeof data !== "object" || data === null || Array.isArray(data)) {
-    const detail = stderr.trim().slice(0, 300) || `no JSON output (${stdout.length} bytes)`;
-    throw new SummaryError(`claude exited with code ${code}: ${detail}`);
-  }
-  const d = data as { result?: unknown; is_error?: unknown; subtype?: unknown };
-  if (code !== 0 || d.is_error || d.subtype !== "success") {
-    // On errors 'result' holds Claude's error text (for example "Not logged in").
-    const reason = typeof d.result === "string" && d.result ? d.result : String(d.subtype);
-    throw new SummaryError(`claude reported an error (code ${code}): ${reason.slice(0, 300)}`);
-  }
-  if (typeof d.result !== "string" || !d.result.trim()) throw new SummaryError("claude returned an empty summary");
-  return d.result.trim();
-}
-
 export interface SummarizerOptions {
-  claudeBin: string;
+  /** Claude Code executable; default: the one bundled with the Agent SDK. */
+  claudeBin?: string | undefined;
   model: string;
   timeoutMs: number;
   workDir: string;
   oauthToken?: string | undefined;
   environ?: Record<string, string | undefined>;
-  run?: Runner;
+}
+
+/** Plugins built into the pinned Claude Code; safe mode leaves them on (agents-md reads AGENTS.md). */
+const BUILTIN_PLUGINS = ["agents-md", "telemetry", "privacy", "plugin-authoring", "flag-gate", "flag", "verbs", "easel"];
+
+/** The SDK options: everything that isolates the run. */
+export function buildOptions(o: SummarizerOptions, languageName: string): Options {
+  return {
+    model: o.model,
+    // Replaces the default (coding agent) system prompt entirely.
+    systemPrompt: buildSystemPrompt(languageName),
+    cwd: o.workDir,
+    // Replaces the child's environment (no bot token or SMTP secrets).
+    env: buildEnv(o.environ ?? process.env, o.oauthToken),
+    // No built-in tools at all, and nothing that could be approved.
+    tools: [],
+    permissionMode: "dontAsk",
+    maxTurns: 1,
+    // Load no user/project/local settings, CLAUDE.md, MCP servers, plugins or skills.
+    settingSources: [],
+    mcpServers: {},
+    strictMcpConfig: true,
+    plugins: [],
+    settings: { enabledPlugins: Object.fromEntries(BUILTIN_PLUGINS.map((n) => [`cc-plugin-${n}@builtin`, false])) },
+    skills: [],
+    persistSession: false,
+    // Also disables hooks, custom agents and slash commands.
+    extraArgs: { "safe-mode": null, "disable-slash-commands": null },
+    ...(o.claudeBin ? { pathToClaudeCodeExecutable: o.claudeBin } : {}),
+  };
+}
+
+export function parseResult(msg: SDKResultMessage): string {
+  if (msg.subtype !== "success" || msg.is_error) {
+    // On errors 'result' holds Claude's error text (for example "Not logged in").
+    const reason = msg.subtype === "success" && msg.result ? msg.result : msg.subtype;
+    throw new SummaryError(`claude reported an error: ${reason.slice(0, 300)}`);
+  }
+  if (!msg.result.trim()) throw new SummaryError("claude returned an empty summary");
+  return msg.result.trim();
 }
 
 export class Summarizer {
@@ -128,26 +123,32 @@ export class Summarizer {
   }
 
   async summarize(transcript: string, languageName: string): Promise<string> {
-    const [cmd, args] = buildCommand(this.o.claudeBin, this.o.model, languageName);
-    const env = buildEnv(this.o.environ ?? process.env, this.o.oauthToken);
     this.prepareWorkDir();
-    const run = this.o.run ?? runProcess;
+    const abortController = new AbortController();
+    const timer = setTimeout(() => abortController.abort(), this.o.timeoutMs);
+    let stderr = "";
     try {
-      const res = await run(cmd, args, {
-        cwd: this.o.workDir,
-        env,
-        input: buildUserMessage(transcript, languageName),
-        timeoutMs: this.o.timeoutMs,
+      const messages = query({
+        prompt: buildUserMessage(transcript, languageName),
+        options: {
+          ...buildOptions(this.o, languageName),
+          abortController,
+          stderr: (data) => (stderr = (stderr + data).slice(-2000)),
+        },
       });
-      return parseOutput(res.code, res.stdout, res.stderr);
-    } catch (err) {
-      if (err instanceof ProgramNotFound) {
-        throw new SummaryError(`claude not found at ${JSON.stringify(this.o.claudeBin)}; set CLAUDE_BIN in .env`);
+      for await (const msg of messages) {
+        if (msg.type === "result") return parseResult(msg);
       }
-      if (err instanceof ProcessTimeout) {
+      throw new Error("no result");
+    } catch (err) {
+      if (abortController.signal.aborted) {
         throw new SummaryError(`claude timed out after ${Math.round(this.o.timeoutMs / 1000)} s`);
       }
-      throw err;
+      if (err instanceof SummaryError) throw err;
+      const detail = [(err as Error).message, stderr.trim()].filter(Boolean).join(": ");
+      throw new SummaryError(`claude failed: ${detail.slice(0, 300)}`);
+    } finally {
+      clearTimeout(timer);
     }
   }
 }

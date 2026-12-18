@@ -3,6 +3,7 @@
 
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import path from "node:path";
+import PQueue from "p-queue";
 import { buildEmailBody, buildReply, formatDuration, type Attachment, type Reply } from "./formatting.ts";
 import { logger } from "./log.ts";
 import type { Transcript } from "./transcribe.ts";
@@ -48,11 +49,7 @@ function errorText(err: unknown): string {
 
 export class JobRunner {
   private readonly d: JobRunnerDeps;
-  private readonly queue: Job[] = [];
-  private wake: (() => void) | undefined;
-  private idleWaiters: (() => void)[] = [];
-  private busy = false;
-  private stopped = false;
+  private readonly queue = new PQueue({ concurrency: 1 });
 
   constructor(deps: JobRunnerDeps) {
     this.d = deps;
@@ -64,47 +61,33 @@ export class JobRunner {
 
   /** Jobs waiting or running. */
   get pending(): number {
-    return this.queue.length + (this.busy ? 1 : 0);
+    return this.queue.size + this.queue.pending;
   }
 
   async submit(job: Job): Promise<void> {
     const ahead = this.pending;
     const text = ahead > 0 ? `Queued. ${ahead} recording(s) ahead of this one.` : "Received. Starting shortly.";
     job.statusMessageId = await this.d.io.sendText(job.chatId, text, job.messageId);
-    this.queue.push(job);
-    this.wake?.();
-  }
-
-  /** Resolves when the queue is empty and nothing is running. */
-  whenIdle(): Promise<void> {
-    if (this.pending === 0) return Promise.resolve();
-    return new Promise((resolve) => this.idleWaiters.push(resolve));
-  }
-
-  stop(): void {
-    this.stopped = true;
-    this.wake?.();
-  }
-
-  async runForever(): Promise<void> {
-    while (!this.stopped) {
-      const job = this.queue.shift();
-      if (!job) {
-        for (const w of this.idleWaiters.splice(0)) w();
-        await new Promise<void>((resolve) => (this.wake = resolve));
-        this.wake = undefined;
-        continue;
-      }
-      this.busy = true;
+    void this.queue.add(async () => {
       try {
         await this.process(job);
       } catch (err) {
         log.error("Unexpected error while processing a job:", err);
         await this.safeSend(job.chatId, "Something went wrong while processing this recording.", job.messageId);
-      } finally {
-        this.busy = false;
       }
-    }
+    });
+  }
+
+  /** Resolves when the queue is empty and nothing is running. */
+  whenIdle(): Promise<void> {
+    return this.queue.onIdle();
+  }
+
+  /** Drop waiting jobs; resolves once the running one has finished. */
+  stop(): Promise<void> {
+    this.queue.pause();
+    this.queue.clear();
+    return this.queue.onPendingZero();
   }
 
   private async status(job: Job, text: string): Promise<void> {

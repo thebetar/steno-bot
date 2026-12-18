@@ -2,7 +2,7 @@
 
 A Telegram bot that runs in Docker, on a Raspberry Pi or a Linux laptop. Send it a voice
 message, audio file or video note in English, Dutch or Polish. It transcribes the audio
-locally (whisper.cpp), writes a summary with Claude (Claude Code, Sonnet), and replies with
+locally (whisper.cpp), writes a summary with Claude (Claude Agent SDK, Sonnet), and replies with
 the summary as a message and the full transcript as a `.txt` file. If you set an email
 address, it also emails the summary, with the transcript attached.
 
@@ -74,7 +74,7 @@ Recommended: a long-lived token in `.env`. Create it once (it opens a login link
 docker compose run --rm -it steno-bot claude setup-token
 ```
 
-(or run `claude setup-token` on any computer where Claude Code is installed). Put the
+(`claude` in the container is the Claude Code bundled with the Agent SDK; or run `claude setup-token` on any computer where Claude Code is installed). Put the
 printed token in `.env` as `CLAUDE_CODE_OAUTH_TOKEN=...`. It needs no stored login state,
 survives rebuilds, and lasts about a year; then create a new one.
 
@@ -135,9 +135,10 @@ docker compose up -d --build
 ```
 
 Your data (`data/`) and the Claude login (volume `claude-home`) are kept. Claude Code is
-pinned in the image (`CLAUDE_CODE_VERSION` in the `Dockerfile`) and does not update
-itself. Before raising that version, check that the flags in `src/summarize.ts` still
-exist (`docker compose run --rm steno-bot claude --help`).
+the one bundled with `@anthropic-ai/claude-agent-sdk`, pinned to an exact version in
+`package.json`, and does not update itself. After raising that version, check isolation
+again: the SDK's init message must list no tools, MCP servers or plugins (see
+`buildOptions` in `src/summarize.ts`, which also names the built-in plugins to disable).
 
 ## Settings
 
@@ -147,6 +148,7 @@ All settings live in `.env` (see `.env.example`). Useful ones:
   accurate. Run `docker compose run --rm steno-bot download-model` after changing it.
 - `WHISPER_THREADS`: CPU threads for Whisper (default 4).
 - `CLAUDE_TIMEOUT`: seconds before summarising gives up (default 600).
+- `CLAUDE_BIN`: use another Claude Code executable instead of the bundled one.
 - `SMTP_FROM`: sender address, if it differs from `SMTP_USER`.
 
 Run `docker compose restart` after changing `.env`.
@@ -158,11 +160,11 @@ slower).
 
 ## How long does it take?
 
-On the development laptop (4 threads) an 11-second clip took about 29 seconds: half of
-that is language detection, which looks at the first 30 seconds of speech once per
-recording. A Pi is several times slower, so expect a short voice message to take a few
-minutes. Longer recordings scale roughly with their length. The container uses about
-850 MB of memory while transcribing.
+Whisper detects the language (from the first 30 seconds) and transcribes in one run. If it
+detects something other than English, Dutch or Polish, the recording is transcribed a
+second time as English, which doubles the time. A Pi is several times slower than a
+laptop, so expect a short voice message to take a few minutes. Longer recordings scale
+roughly with their length. The container uses about 850 MB of memory while transcribing.
 
 ## Troubleshooting
 
@@ -198,7 +200,7 @@ Node runs the TypeScript directly (type stripping); there is no build step.
 
 ```sh
 npm install
-npm run build-whisper      # whisper.cpp + steno-langdetect into native/build
+npm run build-whisper      # whisper-cli into native/build
 npm run download-model
 npm run check              # tsc (strict) + tests
 npm run checkwhisper -- vendor/whisper.cpp/samples/jfk.wav
@@ -207,10 +209,9 @@ npm run checkwhisper -- vendor/whisper.cpp/samples/jfk.wav
 The tests do not use the network, Telegram, email, Claude or the Whisper model.
 
 Code layout (`src/`): `bot.ts` (Telegram via grammY, access control), `jobs.ts` (queue
-and processing), `transcribe.ts` (whisper.cpp), `audio.ts` (ffmpeg conversion, silence
-check), `summarize.ts` (Claude), `proc.ts` (safe subprocesses), `emailer.ts`,
-`formatting.ts`, `store.ts` (per-chat settings in `data/chats.json`), `addresses.ts`,
-`config.ts`, `log.ts`, `models.ts`, and `tools/` for the check and download commands.
-`native/langdetect.cpp` is a small helper linked against whisper.cpp that reports the
-probability of each language, so the bot can pick the best of English, Dutch and Polish.
+with p-queue, and processing), `transcribe.ts` (whisper.cpp), `audio.ts` (ffmpeg
+conversion, silence check), `summarize.ts` (Claude Agent SDK), `proc.ts` (subprocesses
+with execa), `emailer.ts`, `formatting.ts`, `store.ts` (per-chat settings in
+`data/chats.json`), `addresses.ts`, `config.ts` (validated with zod), `log.ts`,
+`models.ts`, and `tools/` for the check and download commands.
 Docker: `Dockerfile`, `compose.yaml`, `docker/entrypoint.sh`, `.dockerignore`.

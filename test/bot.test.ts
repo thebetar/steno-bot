@@ -17,8 +17,8 @@ function settings(over: Partial<Settings> = {}): Settings {
   return {
     telegramBotToken: TOKEN, allowedUserIds: new Set([ALLOWED]), dataDir: path.join(tmpDir(), "data"),
     smtpHost: "smtp.example.org", smtpPort: 465, smtpUser: "bot@example.org", smtpPassword: "pw", smtpFrom: undefined,
-    whisperModel: "m", whisperModelPath: "/m", whisperBin: "w", whisperLangdetectBin: "l", whisperThreads: 1, whisperTimeoutSec: 60,
-    ffmpegBin: "ffmpeg", claudeBin: "claude", claudeModel: "sonnet", claudeTimeoutSec: 60, claudeOauthToken: undefined,
+    whisperModel: "m", whisperModelPath: "/m", whisperBin: "w", whisperThreads: 1, whisperTimeoutSec: 60,
+    ffmpegBin: "ffmpeg", claudeBin: undefined, claudeModel: "sonnet", claudeTimeoutSec: 60, claudeOauthToken: undefined,
     ...over,
   };
 }

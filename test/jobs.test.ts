@@ -66,7 +66,7 @@ const job = (): Job => ({ chatId: 7, messageId: 1, fileId: "F", suffix: ".ogg" }
 test("happy path: status, summary message, transcript always as .txt, temp cleaned", async () => {
   const { runner, io, seen, root } = make();
   await runner.submit(job());
-  await runner.process(job());
+  await runner.whenIdle();
   const t = io.texts();
   assert.equal(t[0], "Received. Starting shortly.");
   assert.ok(t.includes("Transcribing... This can take a while."));
@@ -172,7 +172,6 @@ test("queue positions; commands stay responsive while a job runs", async () => {
       return { ...NL, text: "Hi.", language: "en", languageName: "English", durationSec: 1 };
     },
   });
-  const worker = runner.runForever();
   await runner.submit(job());
   while (!started) await new Promise((r) => setTimeout(r, 5));
   await runner.submit(job());
@@ -182,8 +181,6 @@ test("queue positions; commands stay responsive while a job runs", async () => {
   release();
   await runner.whenIdle();
   assert.equal(io.texts().filter((t) => t === "Done (English, 1 s).").length, 3);
-  runner.stop();
-  await worker;
 });
 
 test("worker survives unexpected errors", async () => {
@@ -194,12 +191,23 @@ test("worker survives unexpected errors", async () => {
     if (++n === 1) throw new Error("boom");
     await original(j);
   };
-  const worker = runner.runForever();
   await runner.submit(job());
   await runner.submit(job());
   await runner.whenIdle();
   assert.ok(io.texts().includes("Something went wrong while processing this recording."));
   assert.ok(io.texts().some((t) => t.startsWith("Done")));
-  runner.stop();
-  await worker;
+});
+
+test("stop drops waiting jobs and waits for the running one", async () => {
+  let release!: () => void;
+  const gate = new Promise<void>((r) => (release = r));
+  let runs = 0;
+  const { runner } = make({ transcribe: async () => { runs++; await gate; return NL; } });
+  await runner.submit(job());
+  await runner.submit(job());
+  const stopped = runner.stop();
+  release();
+  await stopped;
+  assert.equal(runs, 1);
+  assert.equal(runner.pending, 0);
 });

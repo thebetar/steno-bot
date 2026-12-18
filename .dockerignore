@@ -4,6 +4,4 @@
 !package.json
 !package-lock.json
 !src/
-!native/CMakeLists.txt
-!native/langdetect.cpp
 !docker/entrypoint.sh

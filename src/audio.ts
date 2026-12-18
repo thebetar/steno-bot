@@ -41,8 +41,6 @@ export async function convertToWav(
 export interface WavInfo {
   durationSec: number;
   hasSignal: boolean;
-  /** Where sound first starts (minus a small margin), for language detection. */
-  firstSignalMs: number;
 }
 
 interface WavLayout {
@@ -93,9 +91,7 @@ export async function analyseWav(file: string): Promise<WavInfo> {
     let pos = 0;
     let frameSum = 0;
     let frameCount = 0;
-    let frameIndex = 0;
     let signalFrames = 0;
-    let firstSignalFrame = -1;
     while (pos < dataBytes) {
       const want = Math.min(chunk.length, dataBytes - pos);
       const { bytesRead } = await fh.read(chunk, 0, want, dataOffset + pos);
@@ -106,11 +102,7 @@ export async function analyseWav(file: string): Promise<WavInfo> {
         frameSum += s * s;
         frameCount++;
         if (frameCount === FRAME_SAMPLES) {
-          if (Math.sqrt(frameSum / frameCount) >= SIGNAL_RMS) {
-            signalFrames++;
-            if (firstSignalFrame < 0) firstSignalFrame = frameIndex;
-          }
-          frameIndex++;
+          if (Math.sqrt(frameSum / frameCount) >= SIGNAL_RMS) signalFrames++;
           frameSum = 0;
           frameCount = 0;
         }
@@ -121,7 +113,6 @@ export async function analyseWav(file: string): Promise<WavInfo> {
     return {
       durationSec: dataBytes / 2 / SAMPLE_RATE,
       hasSignal: signalFrames >= MIN_SIGNAL_FRAMES,
-      firstSignalMs: firstSignalFrame < 0 ? 0 : Math.max(0, firstSignalFrame * 30 - 300),
     };
   } finally {
     await fh.close();

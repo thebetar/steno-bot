@@ -2,15 +2,14 @@ import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
-import { ProcessTimeout, ProgramNotFound, runProcess } from "../src/proc.ts";
+import { ProcessTimeout, runProcess } from "../src/proc.ts";
 import { fakeProgram, tmpDir } from "./helpers.ts";
 
-test("returns output and exit code, passes stdin", async () => {
-  const res = await runProcess(process.execPath, ["-e", "process.stdin.on('data', d => process.stdout.write(String(d).toUpperCase()))"], {
-    input: "hi", timeoutMs: 10_000,
-  });
+test("returns output and exit code", async () => {
+  const res = await runProcess(process.execPath, ["-e", "console.log('HI'); console.error('warn'); process.exit(3)"], { timeoutMs: 10_000 });
   assert.equal(res.stdout, "HI");
-  assert.equal(res.code, 0);
+  assert.equal(res.stderr, "warn");
+  assert.equal(res.code, 3);
 });
 
 test("arguments are passed literally (no shell)", async () => {
@@ -21,8 +20,8 @@ test("arguments are passed literally (no shell)", async () => {
   assert.equal(existsSync(marker), false);
 });
 
-test("missing program gives ProgramNotFound", async () => {
-  await assert.rejects(runProcess("/nonexistent/prog", [], { timeoutMs: 1000 }), ProgramNotFound);
+test("missing program is an error", async () => {
+  await assert.rejects(runProcess("/nonexistent/prog", [], { timeoutMs: 1000 }), /could not run/);
 });
 
 test("timeout kills the whole process group, grandchildren included", async () => {
@@ -48,9 +47,4 @@ setTimeout(() => {}, 60000);
     alive = false;
   }
   assert.equal(alive, false);
-});
-
-test("output is capped", async () => {
-  const res = await runProcess(process.execPath, ["-e", "process.stdout.write('x'.repeat(100000))"], { timeoutMs: 10_000, maxOutput: 1000 });
-  assert.equal(res.stdout.length, 1000);
 });

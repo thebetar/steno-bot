@@ -9,8 +9,9 @@ a summary and the full transcript, optionally also by email. Speed does not matt
   directly (type stripping); minimum Node 24.11, the image uses Node 26.
 - Runs in Docker (Compose, `restart: always`) on the Pi and on a Linux laptop; no systemd
   units. Multi-stage image (linux/amd64 and linux/arm64, base `node:26-trixie-slim`):
-  whisper.cpp built at the pinned commit; runtime with Node, ffmpeg and Claude Code CLI
-  pinned to 2.1.346 (the version whose flags were verified), auto-update off.
+  whisper.cpp built at the pinned commit; runtime with Node, ffmpeg and the Claude Agent
+  SDK, pinned to 0.3.352 (bundles Claude Code 2.1.352, also linked as `claude` for login),
+  auto-update off.
 - whisper.cpp is compiled for the CPU of the building machine (`GGML_NATIVE=ON`); the
   image is meant to be built where it runs. `GGML_NATIVE=OFF` gives a portable, slower build.
 - Container: non-root (uid/gid 1000 by default, build args), read-only root filesystem,
@@ -28,17 +29,21 @@ a summary and the full transcript, optionally also by email. Speed does not matt
   subprocess (`whisper-cli`). Model `ggml-large-v3-turbo-q5_0` (~550 MB), configurable,
   checksum-verified on download.
 - Input is converted with ffmpeg to 16 kHz mono WAV (local files only).
-- Language: a small helper (`native/langdetect.cpp`, linked against the same whisper.cpp)
-  prints Whisper's language probabilities; the bot picks the most likely of en/nl/pl and
-  passes it to whisper-cli. (whisper-cli itself only reports the single top language.)
+- Language: whisper-cli's own `-l auto`. If it detects something other than en/nl/pl, the
+  recording is transcribed again with `-l en`. Accepted trade-off (instead of an own
+  helper that picked the likeliest of the three): simpler, but a misdetected Dutch or
+  Polish clip comes out as English.
 - No VAD: whisper.cpp's VAD needs a separate Silero model download. Instead, an energy
-  check skips (almost) silent recordings, and language detection starts at the first sound.
-- Summary: Claude Code headless (`claude -p`, Sonnet), all tools disabled, isolated from
-  user settings/hooks/MCP/CLAUDE.md. Transcript is untrusted data passed on stdin.
-  Summary is written in the recording's language.
-- All subprocesses: argument arrays (no shell), own process group, killed as a group on
-  timeout.
-- One job at a time (queue), with status messages.
+  check skips (almost) silent recordings. Detection uses the first 30 s, silence included.
+- Summary: Claude Agent SDK `query()` (Sonnet) with a custom system prompt, no tools, no
+  setting sources, MCP servers, plugins (built-in ones disabled by name), skills or session
+  persistence, safe mode, empty working directory, secrets removed from the child's
+  environment, abort on timeout. Transcript is untrusted data. Summary is written in the
+  recording's language.
+- ffmpeg and whisper-cli run through execa: argument arrays (no shell); on timeout the
+  whole process group is killed (`killDescendants`).
+- One job at a time (p-queue), with status messages.
+- Settings are validated with zod.
 - Delivery: the summary as a Telegram message, the transcript always as a UTF-8 `.txt`
   file (`transcript-YYYY-MM-DD-HHMM.txt`), never inline. Email: summary in the body,
   the same file as an attachment. A failed summary is reported; the file still goes out.
@@ -56,4 +61,4 @@ a summary and the full transcript, optionally also by email. Speed does not matt
 ## Limits
 - Telegram Bot API downloads at most 20 MB; larger files get a clear error.
   A local Bot API server is out of scope.
-- Language detection costs one extra encoder pass per recording (about 30 s of audio).
+- A recording detected as another language is transcribed twice.

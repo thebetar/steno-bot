@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Fetch whisper.cpp at a pinned release and build whisper-cli + steno-langdetect.
-# Result: native/build/bin/whisper-cli and native/build/bin/steno-langdetect
+# Fetch whisper.cpp at a pinned release and build whisper-cli.
+# Result: native/build/bin/whisper-cli
 # Needs: git, cmake, a C++ compiler (apt: build-essential cmake git).
 set -euo pipefail
 
@@ -33,8 +33,13 @@ fi
 
 jobs="$(nproc 2>/dev/null || echo 2)"
 echo "==> Building (this takes a while on a Pi; $jobs parallel jobs)"
-cmake -S "$PROJECT_DIR/native" -B "$BUILD" -DCMAKE_BUILD_TYPE=Release >/dev/null
-cmake --build "$BUILD" --config Release -j "$jobs" --target whisper-cli steno-langdetect
+# A build directory configured for another source directory cannot be reused.
+if [[ -f "$BUILD/CMakeCache.txt" ]] && ! grep -qxF "CMAKE_HOME_DIRECTORY:INTERNAL=$SRC" "$BUILD/CMakeCache.txt"; then
+    rm -rf "$BUILD"
+fi
+cmake -S "$SRC" -B "$BUILD" -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF \
+    -DWHISPER_BUILD_TESTS=OFF -DWHISPER_BUILD_SERVER=OFF >/dev/null
+cmake --build "$BUILD" --config Release -j "$jobs" --target whisper-cli
 
 echo "==> Built:"
-ls -l "$BUILD/bin/whisper-cli" "$BUILD/bin/steno-langdetect"
+ls -l "$BUILD/bin/whisper-cli"

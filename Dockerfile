@@ -1,5 +1,5 @@
 # syntax=docker/dockerfile:1
-# steno-bot image: whisper.cpp (pinned) + Node + ffmpeg + Claude Code CLI (pinned).
+# steno-bot image: whisper.cpp (pinned) + Node + ffmpeg + Claude Agent SDK (pinned).
 # Builds on linux/amd64 and linux/arm64 (Raspberry Pi OS 64-bit).
 ARG NODE_IMAGE=node:26-trixie-slim
 
@@ -18,10 +18,10 @@ WORKDIR /src
 RUN git clone --quiet --depth 1 --branch "${WHISPER_TAG}" https://github.com/ggml-org/whisper.cpp vendor/whisper.cpp \
  && actual="$(git -C vendor/whisper.cpp rev-parse HEAD)" \
  && if [ "$actual" != "${WHISPER_COMMIT}" ]; then echo "whisper.cpp ${WHISPER_TAG} is $actual, expected ${WHISPER_COMMIT}" >&2; exit 1; fi
-COPY native/CMakeLists.txt native/langdetect.cpp native/
-RUN cmake -S native -B native/build -DCMAKE_BUILD_TYPE=Release -DGGML_NATIVE=${GGML_NATIVE} >/dev/null \
- && cmake --build native/build -j"$(nproc)" --target whisper-cli steno-langdetect \
- && strip native/build/bin/whisper-cli native/build/bin/steno-langdetect
+RUN cmake -S vendor/whisper.cpp -B native/build -DCMAKE_BUILD_TYPE=Release -DGGML_NATIVE=${GGML_NATIVE} \
+      -DBUILD_SHARED_LIBS=OFF -DWHISPER_BUILD_TESTS=OFF -DWHISPER_BUILD_SERVER=OFF >/dev/null \
+ && cmake --build native/build -j"$(nproc)" --target whisper-cli \
+ && strip native/build/bin/whisper-cli
 
 # ---------------------------------------------------------------- npm packages
 FROM ${NODE_IMAGE} AS deps
@@ -31,18 +31,12 @@ RUN npm ci --omit=dev --no-audit --no-fund
 
 # ---------------------------------------------------------------- runtime
 FROM ${NODE_IMAGE}
-# Claude Code version whose isolation flags were verified (see src/summarize.ts).
-ARG CLAUDE_CODE_VERSION=2.1.346
 ARG APP_UID=1000
 ARG APP_GID=1000
 
 RUN apt-get update \
  && apt-get install -y --no-install-recommends ffmpeg libgomp1 ca-certificates \
  && rm -rf /var/lib/apt/lists/*
-RUN npm install -g --no-audit --no-fund "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}" \
- && npm cache clean --force \
- && claude --version
-
 # Run as an unprivileged user whose uid/gid match the owner of ./data and ./.env on the host.
 # (The base image's "node" user also has uid 1000, so it is replaced.)
 RUN userdel --remove node 2>/dev/null || true; groupdel node 2>/dev/null || true; \
@@ -51,7 +45,11 @@ RUN userdel --remove node 2>/dev/null || true; groupdel node 2>/dev/null || true
 
 WORKDIR /app
 COPY --from=deps /app/node_modules node_modules
-COPY --from=whisper /src/native/build/bin/whisper-cli /src/native/build/bin/steno-langdetect native/build/bin/
+# The Agent SDK (version pinned in package.json) bundles Claude Code; expose that same
+# binary as "claude" for login and setup-token.
+RUN ln -s "/app/node_modules/@anthropic-ai/claude-agent-sdk-linux-$(node -p process.arch)/claude" /usr/local/bin/claude \
+ && claude --version
+COPY --from=whisper /src/native/build/bin/whisper-cli native/build/bin/
 COPY --from=whisper /src/vendor/whisper.cpp/samples/jfk.wav samples/jfk.wav
 COPY package.json ./
 COPY src/ src/

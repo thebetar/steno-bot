@@ -16,11 +16,11 @@ function main(): number {
     throw err;
   }
   console.log(`OK: ${s.allowedUserIds.size} allowed user(s), email ${emailEnabled(s) ? "on" : "off"}`);
-  console.log(`claude: ${s.claudeBin} (model ${s.claudeModel})`);
+  console.log(`claude: ${s.claudeBin ?? "bundled with the Agent SDK"} (model ${s.claudeModel})`);
   console.log(`ffmpeg: ${s.ffmpegBin}`);
   console.log(`whisper: ${s.whisperBin}, model ${s.whisperModelPath}, ${s.whisperThreads} threads`);
   const problems = new Transcriber({
-    ffmpegBin: s.ffmpegBin, whisperBin: s.whisperBin, langdetectBin: s.whisperLangdetectBin,
+    ffmpegBin: s.ffmpegBin, whisperBin: s.whisperBin,
     modelPath: s.whisperModelPath, threads: s.whisperThreads, timeoutMs: 1000,
   }).problems();
   for (const p of problems) console.log(`WARNING: ${p}`);

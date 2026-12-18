@@ -181,7 +181,6 @@ export function createApp(settings: Settings, deps: AppDeps = {}): App {
   const transcriber: TranscriberLike = deps.transcriber ?? new Transcriber({
     ffmpegBin: settings.ffmpegBin,
     whisperBin: settings.whisperBin,
-    langdetectBin: settings.whisperLangdetectBin,
     modelPath: settings.whisperModelPath,
     threads: settings.whisperThreads,
     timeoutMs: settings.whisperTimeoutSec * 1000,
